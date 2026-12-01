@@ -1,0 +1,348 @@
+<!DOCTYPE html>  
+<html lang="zh-CN">  
+<head>  
+<meta charset="UTF-8">  
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">  
+<title>俄罗斯方块</title>  
+<style>  
+  html,body{  
+    margin:0;height:100%;background:#101820;color:#fff;  
+    font-family:system-ui,sans-serif;overflow:hidden;  
+    touch-action:none;-webkit-user-select:none;user-select:none;  
+  }  
+  #wrap{  
+    height:100%;display:flex;flex-direction:column;  
+    align-items:center;justify-content:space-between;padding:10px 0 18px;  
+  }  
+  #top{  
+    display:flex;gap:18px;align-items:center;  
+    font-size:15px;text-shadow:0 1px 2px #000;  
+  }  
+  canvas{  
+    background:#071018;border:2px solid #2c3e50;border-radius:10px;  
+    box-shadow:0 8px 24px rgba(0,0,0,.35);  
+  }  
+  #pad{  
+    width:100%;max-width:520px;display:flex;justify-content:space-between;  
+    padding:0 16px;gap:10px;  
+  }  
+  .group{display:flex;gap:10px;flex:1;justify-content:space-between}  
+  button{  
+    flex:1;min-width:64px;height:62px;border:0;border-radius:14px;  
+    background:#223447;color:#fff;font-size:18px;font-weight:700;  
+    box-shadow:inset 0 -3px 0 rgba(0,0,0,.25);  
+  }  
+  button:active{background:#35566f;transform:translateY(1px)}  
+  #over{  
+    position:fixed;inset:0;display:none;align-items:center;justify-content:center;  
+    background:rgba(0,0,0,.6);font-size:22px;text-align:center;line-height:1.8;  
+  }  
+</style>  
+</head>  
+<body>  
+<div id="wrap">  
+  <div id="top">  
+    <span>分数：<b id="score">0</b></span>  
+    <span>等级：<b id="level">1</b></span>  
+    <span>行数：<b id="lines">0</b></span>  
+  </div>  
+  
+  <canvas id="game"></canvas>  
+  
+  <div id="pad">  
+    <div class="group">  
+      <button id="left"></button>  
+      <button id="right"></button>  
+    </div>  
+    <div class="group">  
+      <button id="rotate">旋转</button>  
+      <button id="down">下落</button>  
+    </div>  
+  </div>  
+</div>  
+  
+<div id="over">游戏结束 点任意位置重新开始</div>  
+  
+<script>  
+const COLS = 10, ROWS = 18, BLOCK = 24;  
+const cv = document.getElementById('game');  
+const ctx = cv.getContext('2d');  
+const scoreEl = document.getElementById('score');  
+const levelEl = document.getElementById('level');  
+const linesEl = document.getElementById('lines');  
+const overEl  = document.getElementById('over');  
+  
+function fitCanvas(){  
+  const dpr = devicePixelRatio || 1;  
+  const maxW = Math.min(innerWidth - 24, 360);  
+  const scale = Math.max(0.6, Math.min(1.4, maxW / (COLS * BLOCK)));  
+  cv.width  = COLS * BLOCK * dpr;  
+  cv.height = ROWS * BLOCK * dpr;  
+  cv.style.width  = COLS * BLOCK * scale + 'px';  
+  cv.style.height = ROWS * BLOCK * scale + 'px';  
+  ctx.setTransform(dpr,0,0,dpr,0,0);  
+}  
+fitCanvas();  
+addEventListener('resize', fitCanvas);  
+  
+const COLORS = {  
+  I:'#36d6e7', O:'#f5d442', T:'#b678f0',  
+  S:'#5ad46a', Z:'#ef5b6a', J:'#4d8df6', L:'#f39a3b'  
+};  
+  
+const SHAPES = {  
+  I:[[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],  
+  O:[[1,1],[1,1]],  
+  T:[[0,1,0],[1,1,1],[0,0,0]],  
+  S:[[0,1,1],[1,1,0],[0,0,0]],  
+  Z:[[1,1,0],[0,1,1],[0,0,0]],  
+  J:[[1,0,0],[1,1,1],[0,0,0]],  
+  L:[[0,0,1],[1,1,1],[0,0,0]]  
+};  
+  
+let board, piece, next, score, lines, level, dropTimer, lastTime, gameOver;  
+  
+function emptyBoard(){  
+  return Array.from({length:ROWS},()=>Array(COLS).fill(null));  
+}  
+  
+function randomPiece(){  
+  const keys = Object.keys(SHAPES);  
+  const type = keys[Math.floor(Math.random()*keys.length)];  
+  const shape = SHAPES[type].map(row=>row.slice());  
+  return {  
+    type,  
+    shape,  
+    x: Math.floor((COLS - shape[0].length)/2),  
+    y: 0  
+  };  
+}  
+  
+function rotate(shape){  
+  const n = shape.length;  
+  const out = Array.from({length:n},()=>Array(n).fill(0));  
+  for(let y=0;y<n;y++){  
+    for(let x=0;x<n;x++){  
+      out[x][n-1-y] = shape[y][x];  
+    }  
+  }  
+  return out;  
+}  
+  
+function collides(p, dx=0, dy=0, shape=p.shape){  
+  for(let y=0;y<shape.length;y++){  
+    for(let x=0;x<shape[y].length;x++){  
+      if(!shape[y][x]) continue;  
+      const nx = p.x + x + dx;  
+      const ny = p.y + y + dy;  
+      if(nx < 0 || nx >= COLS || ny >= ROWS) return true;  
+      if(ny >= 0 && board[ny][nx]) return true;  
+    }  
+  }  
+  return false;  
+}  
+  
+function merge(){  
+  piece.shape.forEach((row,y)=>{  
+    row.forEach((v,x)=>{  
+      if(v && piece.y + y >= 0){  
+        board[piece.y+y][piece.x+x] = piece.type;  
+      }  
+    });  
+  });  
+}  
+  
+function clearLines(){  
+  let cleared = 0;  
+  for(let y=ROWS-1;y>=0;y--){  
+    if(board[y].every(v=>v)){  
+      board.splice(y,1);  
+      board.unshift(Array(COLS).fill(null));  
+      cleared++;  
+      y++;  
+    }  
+  }  
+  if(cleared){  
+    const points = [0,100,300,500,800];  
+    score += points[cleared] * level;  
+    lines += cleared;  
+    level = Math.floor(lines/10) + 1;  
+    updateHud();  
+  }  
+}  
+  
+function spawn(){  
+  piece = next || randomPiece();  
+  next = randomPiece();  
+  if(collides(piece)){  
+    gameOver = true;  
+    overEl.style.display = 'flex';  
+  }  
+}  
+  
+function move(dx){  
+  if(gameOver) return;  
+  if(!collides(piece,dx,0)) piece.x += dx;  
+}  
+  
+function softDrop(){  
+  if(gameOver) return;  
+  if(!collides(piece,0,1)){  
+    piece.y++;  
+    score += 1;  
+    updateHud();  
+  }else{  
+    lock();  
+  }  
+}  
+  
+function rotatePiece(){  
+  if(gameOver) return;  
+  const r = rotate(piece.shape);  
+  const kicks = [0,-1,1,-2,2];  
+  for(const k of kicks){  
+    if(!collides(piece,k,0,r)){  
+      piece.shape = r;  
+      piece.x += k;  
+      return;  
+    }  
+  }  
+}  
+  
+function hardDrop(){  
+  if(gameOver) return;  
+  let d = 0;  
+  while(!collides(piece,0,d+1)) d++;  
+  piece.y += d;  
+  score += d * 2;  
+  lock();  
+}  
+  
+function lock(){  
+  merge();  
+  clearLines();  
+  spawn();  
+  updateHud();  
+}  
+  
+function updateHud(){  
+  scoreEl.textContent = score;  
+  levelEl.textContent = level;  
+  linesEl.textContent = lines;  
+}  
+  
+function dropInterval(){  
+  return Math.max(120, 800 - (level-1)*70);  
+}  
+  
+function drawBlock(x,y,type,alpha=1){  
+  const px = x*BLOCK, py = y*BLOCK;  
+  ctx.globalAlpha = alpha;  
+  ctx.fillStyle = COLORS[type];  
+  ctx.fillRect(px+1,py+1,BLOCK-2,BLOCK-2);  
+  ctx.fillStyle = 'rgba(255,255,255,.22)';  
+  ctx.fillRect(px+2,py+2,BLOCK-4,5);  
+  ctx.strokeStyle = 'rgba(0,0,0,.35)';  
+  ctx.strokeRect(px+1.5,py+1.5,BLOCK-3,BLOCK-3);  
+  ctx.globalAlpha = 1;  
+}  
+  
+function ghostOffset(){  
+  let d = 0;  
+  while(!collides(piece,0,d+1)) d++;  
+  return d;  
+}  
+  
+function draw(){  
+  ctx.clearRect(0,0,COLS*BLOCK,ROWS*BLOCK);  
+  
+  ctx.strokeStyle = 'rgba(255,255,255,.06)';  
+  for(let x=1;x<COLS;x++){  
+    ctx.beginPath();ctx.moveTo(x*BLOCK,0);ctx.lineTo(x*BLOCK,ROWS*BLOCK);ctx.stroke();  
+  }  
+  for(let y=1;y<ROWS;y++){  
+    ctx.beginPath();ctx.moveTo(0,y*BLOCK);ctx.lineTo(COLS*BLOCK,y*BLOCK);ctx.stroke();  
+  }  
+  
+  board.forEach((row,y)=>{  
+    row.forEach((type,x)=>{  
+      if(type) drawBlock(x,y,type);  
+    });  
+  });  
+  
+  if(piece && !gameOver){  
+    const d = ghostOffset();  
+    piece.shape.forEach((row,y)=>{  
+      row.forEach((v,x)=>{  
+        if(v) drawBlock(piece.x+x,piece.y+y+d,piece.type,0.22);  
+      });  
+    });  
+    piece.shape.forEach((row,y)=>{  
+      row.forEach((v,x)=>{  
+        if(v && piece.y+y >= 0) drawBlock(piece.x+x,piece.y+y,piece.type);  
+      });  
+    });  
+  }  
+}  
+  
+function loop(time=0){  
+  if(!lastTime) lastTime = time;  
+  const delta = time - lastTime;  
+  lastTime = time;  
+  
+  if(!gameOver){  
+    dropTimer += delta;  
+    if(dropTimer >= dropInterval()){  
+      dropTimer = 0;  
+      if(!collides(piece,0,1)) piece.y++;  
+      else lock();  
+    }  
+  }  
+  
+  draw();  
+  requestAnimationFrame(loop);  
+}  
+  
+function reset(){  
+  board = emptyBoard();  
+  piece = null;  
+  next = randomPiece();  
+  score = 0;  
+  lines = 0;  
+  level = 1;  
+  dropTimer = 0;  
+  lastTime = 0;  
+  gameOver = false;  
+  overEl.style.display = 'none';  
+  spawn();  
+  updateHud();  
+}  
+  
+function bind(id, fn){  
+  const el = document.getElementById(id);  
+  const run = e => { e.preventDefault(); fn(); };  
+  el.addEventListener('touchstart', run, {passive:false});  
+  el.addEventListener('mousedown', run);  
+}  
+  
+bind('left', ()=>move(-1));  
+bind('right',()=>move(1));  
+bind('rotate',rotatePiece);  
+bind('down',softDrop);  
+  
+addEventListener('keydown', e=>{  
+  if(e.code==='ArrowLeft') move(-1);  
+  if(e.code==='ArrowRight') move(1);  
+  if(e.code==='ArrowUp') rotatePiece();  
+  if(e.code==='ArrowDown') softDrop();  
+  if(e.code==='Space') hardDrop();  
+});  
+  
+overEl.addEventListener('touchstart', e=>{ e.preventDefault(); reset(); },{passive:false});  
+overEl.addEventListener('mousedown', reset);  
+  
+reset();  
+loop();  
+</script>  
+</body>  
+</html>  
